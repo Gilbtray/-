@@ -1,0 +1,552 @@
+校园网数据中心安全隔离与访问控制方案设计 - 完整配置代码
+配置平台：Cisco Packet Tracer 6.2
+
+一、ISP路由器配置
+设备位置：模拟互联网服务提供商
+设备型号：Cisco 1841
+设备名称：ISP-Router
+
+! 进入特权模式
+enable
+configure terminal
+
+! 基本设备配置
+hostname ISP-Router
+no ip domain-lookup
+service password-encryption
+
+! 接口配置 - 连接校园网边界路由器
+interface FastEthernet0/0
+ description Link-to-Campus-Border
+ ip address 200.1.1.254 255.255.255.0
+ duplex auto
+ speed auto
+ no shutdown
+
+! 接口配置 - 连接攻击者PC（模拟外部攻击者）
+interface FastEthernet0/1
+ description Link-to-Attacker-PC
+ ip address 201.1.1.253 255.255.255.0
+ duplex auto
+ speed auto
+ no shutdown
+
+! 路由配置 - 指向校园网内部网络
+! 注意：使用/16汇总路由，覆盖所有内部网段
+ip route 172.16.0.0 255.255.0.0 200.1.1.1
+ip route 192.168.0.0 255.255.0.0 200.1.1.1
+
+! 到攻击PC网段的路由
+ip route 201.1.1.0 255.255.255.0 FastEthernet0/1
+
+! 禁用未使用的接口
+interface Vlan1
+ no ip address
+ shutdown
+
+! 保存配置
+end
+write memory
+
+! 验证配置
+show ip interface brief
+show ip route
+show running-config
+
+二、边界路由器配置
+设备位置：校园网边界，连接互联网
+设备型号：Cisco 1941
+设备名称：Border-Router
+
+enable
+configure terminal
+
+! 基本配置
+hostname Border-Router
+no ip domain-lookup
+service password-encryption
+banner motd $=== 校园网边界路由器 - 未经授权禁止访问 ===$
+
+! ========== 接口配置 ==========
+
+! 外部接口 - 连接互联网（ISP路由器）
+interface FastEthernet0/0
+ description Link-to-Internet
+ ip address 200.1.1.1 255.255.255.0
+ ip nat outside
+ duplex auto
+ speed auto
+ no shutdown
+
+! 内部接口 - 连接核心交换机
+interface FastEthernet0/1
+ description Link-to-Core-Switch
+ ip address 192.168.0.1 255.255.255.0
+ ip nat inside
+ duplex auto
+ speed auto
+ no shutdown
+
+! ========== SSH加密管理配置 ==========
+
+! 配置SSH替代Telnet
+ip domain-name campus.edu.cn
+crypto key generate rsa general-keys modulus 1024
+
+! 创建管理用户
+username admin privilege 15 secret Cisco123
+
+! 配置VTY线路只允许SSH
+line vty 0 4
+ transport input ssh
+ login local
+ exec-timeout 5 0
+ exit
+
+! ========== 路由配置 ==========
+
+! 默认路由指向ISP
+ip route 0.0.0.0 0.0.0.0 200.1.1.254
+
+! 回程路由 - 指向核心交换机
+ip route 172.16.10.0 255.255.255.0 192.168.0.2
+ip route 172.16.20.0 255.255.255.0 192.168.0.2
+ip route 172.16.30.0 255.255.255.0 192.168.0.2
+ip route 192.168.10.0 255.255.255.0 192.168.0.2
+ip route 192.168.20.0 255.255.255.0 192.168.0.2
+ip route 192.168.30.0 255.255.255.0 192.168.0.2
+
+! ========== NAT配置 ==========
+
+! 定义需要NAT转换的内部地址
+access-list 1 permit 192.168.10.0 0.0.0.255
+access-list 1 permit 192.168.20.0 0.0.0.255
+access-list 1 permit 192.168.30.0 0.0.0.255
+access-list 1 permit 172.16.0.0 0.0.255.255
+
+! 配置动态NAT（PAT）- 内部用户共享公网IP
+ip nat inside source list 1 interface FastEthernet0/0 overload
+
+! 配置静态NAT - 文件服务器端口映射
+ip nat inside source static tcp 172.16.30.30 80 200.1.1.1 80
+ip nat inside source static tcp 172.16.30.30 443 200.1.1.1 443
+
+! ========== 安全ACL配置 ==========
+
+! ACL 101 - 控制从互联网到内部的入站流量
+access-list 101 remark === 控制外部访问内部网络 ===
+access-list 101 permit icmp any any echo          ! 允许ping测试
+access-list 101 permit icmp any any echo-reply    ! 允许ping回应
+access-list 101 permit icmp any any unreachable   ! 允许网络不可达
+access-list 101 permit icmp any any time-exceeded ! 允许超时
+
+access-list 101 remark === 允许外部访问文件服务器 ===
+access-list 101 permit tcp any host 172.16.30.30 eq www    ! HTTP
+access-list 101 permit tcp any host 172.16.30.30 eq 443   ! HTTPS
+access-list 101 permit tcp any host 172.16.30.30 eq ftp   ! FTP
+access-list 101 permit tcp any host 172.16.30.30 eq ftp-data ! FTP数据
+
+access-list 101 remark === 禁止外部访问内部服务器 ===
+access-list 101 deny ip any 172.16.10.0 0.0.0.255    ! 拒绝教务服务器
+access-list 101 deny ip any 172.16.20.0 0.0.0.255    ! 拒绝图书馆服务器
+
+! ACL 102 - 控制从内部到互联网的出站流量
+access-list 102 remark === 允许内部用户访问互联网 ===
+access-list 102 permit ip 192.168.10.0 0.0.0.255 any
+access-list 102 permit ip 192.168.20.0 0.0.0.255 any
+access-list 102 permit ip 192.168.30.0 0.0.0.255 any
+access-list 102 permit ip 172.16.0.0 0.0.255.255 any
+
+access-list 102 remark === 允许必要的管理流量 ===
+access-list 102 permit udp any eq domain any      ! DNS
+access-list 102 permit udp any eq ntp any         ! NTP
+
+! ========== 应用ACL到接口 ==========
+
+interface FastEthernet0/0
+ ip access-group 101 in    ! 入站流量控制
+ ip access-group 102 out   ! 出站流量控制
+
+! 禁用未使用的接口
+interface Vlan1
+ no ip address
+ shutdown
+
+! ========== 保存配置 ==========
+end
+write memory
+
+! ========== 验证命令 ==========
+show ip interface brief
+show ip nat translations
+show access-lists
+show crypto key mypubkey rsa
+show running-config
+
+三、核心交换机配置
+设备位置：网络核心，三层交换和VLAN路由
+设备型号：Cisco 3560-24PS
+设备名称：Core-Switch
+
+enable
+configure terminal
+
+! 基本配置
+hostname Core-Switch
+no ip domain-lookup
+service password-encryption
+
+! ========== VLAN创建和命名 ==========
+
+! 服务器VLAN
+vlan 10
+ name Academic-Server
+ description 教务服务器专用VLAN
+vlan 20
+ name Library-Server
+ description 图书馆服务器专用VLAN
+vlan 30
+ name File-Server
+ description 文件服务器专用VLAN
+
+! 用户VLAN
+vlan 100
+ name Admin-VLAN
+ description 管理员专用VLAN
+vlan 200
+ name Teacher-VLAN
+ description 教师专用VLAN
+vlan 300
+ name Student-VLAN
+ description 学生专用VLAN
+
+! ========== 接口配置 ==========
+
+! Fa0/1 - 连接边界路由器（三层路由接口）
+interface FastEthernet0/1
+ description Link-to-Border-Router
+ no switchport                     ! 配置为三层接口
+ ip address 192.168.0.2 255.255.255.0
+ duplex auto
+ speed auto
+ no shutdown
+
+! Fa0/2 - 连接教务服务器
+interface FastEthernet0/2
+ description Academic-Server
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast           ! 快速端口，服务器连接
+ no shutdown
+
+! Fa0/3 - 连接图书馆服务器
+interface FastEthernet0/3
+ description Library-Server
+ switchport mode access
+ switchport access vlan 20
+ spanning-tree portfast
+ no shutdown
+
+! Fa0/4 - 连接文件服务器
+interface FastEthernet0/4
+ description File-Server
+ switchport mode access
+ switchport access vlan 30
+ spanning-tree portfast
+ no shutdown
+
+! Fa0/5 - 连接接入交换机（Trunk）
+interface FastEthernet0/5
+ description Link-to-Access-Switch
+ switchport mode trunk
+ switchport trunk native vlan 999      ! 设置native VLAN
+ switchport trunk allowed vlan 100,200,300   ! 只允许用户VLAN
+ spanning-tree portfast trunk
+ no shutdown
+
+! ========== VLAN接口配置（SVI） ==========
+
+! 服务器VLAN接口
+interface Vlan10
+ description Academic-Server-VLAN
+ ip address 172.16.10.1 255.255.255.0
+ no shutdown
+
+interface Vlan20
+ description Library-Server-VLAN
+ ip address 172.16.20.1 255.255.255.0
+ no shutdown
+
+interface Vlan30
+ description File-Server-VLAN
+ ip address 172.16.30.1 255.255.255.0
+ no shutdown
+
+! 用户VLAN接口
+interface Vlan100
+ description Admin-VLAN
+ ip address 192.168.10.1 255.255.255.0
+ no shutdown
+
+interface Vlan200
+ description Teacher-VLAN
+ ip address 192.168.20.1 255.255.255.0
+ no shutdown
+
+interface Vlan300
+ description Student-VLAN
+ ip address 192.168.30.1 255.255.255.0
+ no shutdown
+
+! ========== 路由配置 ==========
+
+! 启用IP路由
+ip routing
+
+! 默认路由指向边界路由器
+ip route 0.0.0.0 0.0.0.0 192.168.0.1
+
+! ========== 访问控制配置 ==========
+
+! Protect-FileServer ACL - 控制对文件服务器的访问
+! 只允许管理员PC（192.168.10.30）访问文件服务器
+ip access-list extended Protect-FileServer
+ remark === 只允许管理员访问文件服务器 ===
+ permit ip host 192.168.10.30 172.16.30.0 0.0.0.255
+ ! 注意：依赖隐式deny拒绝其他所有流量
+
+! 将ACL应用到Vlan30接口的出方向
+interface Vlan30
+ ip access-group Protect-FileServer out
+
+! ========== 安全配置 ==========
+
+! 启用端口安全（示例配置）
+interface FastEthernet0/2
+ switchport port-security
+ switchport port-security maximum 1
+ switchport port-security violation shutdown
+
+! 禁用未使用的端口
+interface range FastEthernet0/6 - 24
+ shutdown
+
+! ========== 保存配置 ==========
+end
+write memory
+
+! ========== 验证命令 ==========
+show vlan brief
+show ip interface brief
+show ip route
+show access-lists
+show running-config
+show interfaces trunk
+
+四、接入交换机配置
+设备位置：用户接入层
+设备型号：Cisco 2960-24TT
+设备名称：Access-Switch
+
+enable
+configure terminal
+
+! 基本配置
+hostname Access-Switch
+no ip domain-lookup
+
+! ========== VLAN创建（与核心交换机一致） ==========
+
+vlan 100
+ name Admin-VLAN
+ description 管理员专用VLAN
+vlan 200
+ name Teacher-VLAN
+ description 教师专用VLAN
+vlan 300
+ name Student-VLAN
+ description 学生专用VLAN
+
+! ========== 接口配置 ==========
+
+! Fa0/1 - 连接核心交换机（Trunk）
+interface FastEthernet0/1
+ description Link-to-Core-Switch
+ switchport mode trunk
+ switchport trunk native vlan 999
+ switchport trunk allowed vlan 100,200,300
+ spanning-tree portfast trunk
+ no shutdown
+
+! Fa0/2 - 教师PC接入
+interface FastEthernet0/2
+ description Teacher-PC
+ switchport mode access
+ switchport access vlan 200
+ spanning-tree portfast
+ no shutdown
+
+! Fa0/3 - 学生PC接入
+interface FastEthernet0/3
+ description Student-PC
+ switchport mode access
+ switchport access vlan 300
+ spanning-tree portfast
+ no shutdown
+
+! Fa0/4 - 管理员PC接入
+interface FastEthernet0/4
+ description Admin-PC
+ switchport mode access
+ switchport access vlan 100
+ spanning-tree portfast
+ no shutdown
+
+! 禁用未使用的端口
+interface range FastEthernet0/5 - 24
+ shutdown
+ description Not-in-use
+
+! ========== 安全配置 ==========
+
+! 启用端口安全（防止MAC地址欺骗）
+interface FastEthernet0/2
+ switchport port-security
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+ switchport port-security mac-address sticky
+
+interface FastEthernet0/3
+ switchport port-security
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+ switchport port-security mac-address sticky
+
+interface FastEthernet0/4
+ switchport port-security
+ switchport port-security maximum 1
+ switchport port-security violation shutdown
+ switchport port-security mac-address sticky
+
+! ========== 保存配置 ==========
+end
+write memory
+
+! ========== 验证命令 ==========
+show vlan brief
+show interfaces status
+show port-security
+show running-config
+
+五、服务器配置
+
+5.1 教务服务器配置
+设备位置：服务器区域VLAN 10
+IP地址：172.16.10.10
+
+配置步骤：
+1. 选择教务服务器设备
+2. 点击"Config"选项卡
+3. 选择"FastEthernet"接口
+4. 配置IP地址：172.16.10.10
+5. 子网掩码：255.255.255.0
+6. 默认网关：172.16.10.1
+
+服务配置：
+1. 点击"Services"选项卡
+2. 选择"HTTP"
+3. 将状态设置为"ON"
+4. 选择"HTTPS"
+5. 将状态设置为"ON"
+
+5.2 图书馆服务器配置
+设备位置：服务器区域VLAN 20
+IP地址：172.16.20.20
+
+配置步骤：
+1. 选择图书馆服务器设备
+2. 点击"Config"选项卡
+3. 选择"FastEthernet"接口
+4. 配置IP地址：172.16.20.20
+5. 子网掩码：255.255.255.0
+6. 默认网关：172.16.20.1
+
+服务配置：
+1. 点击"Services"选项卡
+2. 选择"HTTP"
+3. 将状态设置为"ON"
+
+5.3 文件服务器配置
+设备位置：DMZ区域VLAN 30
+IP地址：172.16.30.30
+
+配置步骤：
+1. 选择文件服务器设备
+2. 点击"Config"选项卡
+3. 选择"FastEthernet"接口
+4. 配置IP地址：172.16.30.30
+5. 子网掩码：255.255.255.0
+6. 默认网关：172.16.30.1
+
+服务配置：
+1. 点击"Services"选项卡
+2. 选择"HTTP" → 状态设置为"ON"
+3. 选择"HTTPS" → 状态设置为"ON"
+4. 选择"FTP" → 状态设置为"ON"
+
+六、PC机配置
+
+6.1 管理员PC配置
+设备位置：VLAN 100
+IP地址：192.168.10.30
+
+配置步骤：
+1. 选择管理员PC设备
+2. 点击"Desktop"选项卡
+3. 选择"IP Configuration"
+4. 选择"Static"（静态IP）
+5. IP地址：192.168.10.30
+6. 子网掩码：255.255.255.0
+7. 默认网关：192.168.10.1
+8. DNS服务器：可不填或填8.8.8.8
+
+6.2 教师PC配置
+设备位置：VLAN 200
+IP地址：192.168.20.10
+
+配置步骤：
+1. 选择教师PC设备
+2. 点击"Desktop"选项卡
+3. 选择"IP Configuration"
+4. 选择"Static"（静态IP）
+5. IP地址：192.168.20.10
+6. 子网掩码：255.255.255.0
+7. 默认网关：192.168.20.1
+
+6.3 学生PC配置
+设备位置：VLAN 300
+IP地址：192.168.30.20
+
+
+配置步骤：
+1. 选择学生PC设备
+2. 点击"Desktop"选项卡
+3. 选择"IP Configuration"
+4. 选择"Static"（静态IP）
+5. IP地址：192.168.30.20
+6. 子网掩码：255.255.255.0
+7. 默认网关：192.168.30.1
+
+6.4 攻击PC配置
+设备位置：互联网区域（连接ISP路由器）
+IP地址：201.1.1.100
+
+配置步骤：
+1. 选择攻击PC设备
+2. 点击"Desktop"选项卡
+3. 选择"IP Configuration"
+4. 选择"Static"（静态IP）
+5. IP地址：201.1.1.100
+6. 子网掩码：255.255.255.0
+7. 默认网关：201.1.1.253
+8. DNS服务器：8.8.8.8
